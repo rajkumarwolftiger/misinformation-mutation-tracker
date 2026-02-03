@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Misinformation Narrative Tracker</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/moment@2.29.4/moment.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-moment@1.0.1/dist/chartjs-adapter-moment.min.js"></script>
+    <style>
+        body {
+            background-color: #f8f9fa;
+        }
+
+        .sidebar {
+            height: 100vh;
+            overflow-y: auto;
+            background: white;
+            border-right: 1px solid #dee2e6;
+        }
+
+        .cluster-item {
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+
+        .cluster-item:hover {
+            background-color: #e9ecef;
+        }
+
+        .cluster-item.active {
+            background-color: #0d6efd;
+            color: white;
+        }
+
+        .timeline-container {
+            height: 400px;
+            background: white;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.05);
+        }
+
+        .details-container {
+            background: white;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.05);
+            margin-top: 20px;
+        }
+    </style>
+</head>
+
+<body>
+
+    <div class="container-fluid">
+        <div class="row">
+            <!-- Sidebar -->
+            <div class="col-md-3 sidebar p-3">
+                <h4 class="mb-4">Narratives</h4>
+                <div id="cluster-list" class="list-group list-group-flush">
+                    <!-- Cluster items will be injected here -->
+                    <div class="text-center mt-5">Loading...</div>
+                </div>
+            </div>
+
+            <!-- Main Content -->
+            <div class="col-md-9 p-4">
+                <h2 class="mb-4">Narrative Evolution Timeline</h2>
+
+                <!-- Chart -->
+                <div class="timeline-container">
+                    <canvas id="timelineChart"></canvas>
+                </div>
+
+                <!-- Details -->
+                <div class="details-container" id="details-view" style="display: none;">
+                    <h3 id="detail-title">Cluster Details</h3>
+                    <p class="text-muted" id="detail-stats"></p>
+
+                    <h5>Key Claims</h5>
+                    <ul id="detail-sentences" class="mb-4"></ul>
+
+                    <h5>Timeline Events</h5>
+                    <div class="table-responsive">
+                        <table class="table table-sm table-hover">
+                            <thead>
+                                <tr>
+                                    <th>Date</th>
+                                    <th>Post ID</th>
+                                    <th>Sentence</th>
+                                </tr>
+                            </thead>
+                            <tbody id="detail-timeline"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let chart;
+        let allData = [];
+
+        async function loadData() {
+            try {
+                const response = await fetch('/api/data');
+                const data = await response.json();
+                allData = data;
+                renderSidebar(data);
+                initChart(data);
+            } catch (error) {
+                console.error('Error loading data:', error);
+            }
+        }
+
+        function renderSidebar(data) {
+            const list = document.getElementById('cluster-list');
+            list.innerHTML = '';
+
+            data.forEach((cluster, index) => {
+                const item = document.createElement('a');
+                item.className = 'list-group-item list-group-item-action cluster-item';
+                item.innerHTML = `
+                <div class="d-flex w-100 justify-content-between">
+                    <h6 class="mb-1">Cluster ${cluster.cluster_id}</h6>
+                    <small>${cluster.size} claims</small>
+                </div>
+                <p class="mb-1 small text-truncate" style="max-width: 200px;">${cluster.representative_sentences[0]}</p>
+            `;
+                item.onclick = () => selectCluster(cluster, item);
+                list.appendChild(item);
+            });
+        }
+
+        function initChart(data) {
+            const ctx = document.getElementById('timelineChart').getContext('2d');
+
+            // Prepare datasets
+            // We will show top 10 clusters by default or all if fewer
+            const topClusters = data.slice(0, 10);
+
+            const datasets = topClusters.map((cluster, i) => {
+                const points = cluster.timeline.map(e => ({
+                    x: e.date,
+                    y: cluster.cluster_id, // Random jitter or just ID? Y-axis as Categorical ID is better.
+                    sentence: e.sentence
+                }));
+
+                return {
+                    label: `Cluster ${cluster.cluster_id}`,
+                    data: points,
+                    backgroundColor: `hsl(${i * 360 / topClusters.length}, 70%, 50%)`,
+                    pointRadius: 6,
+                    pointHoverRadius: 8
+                };
+            });
+
+            chart = new Chart(ctx, {
+                type: 'scatter',
+                data: { datasets },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    scales: {
+                        x: {
+                            type: 'time',
+                            time: { unit: 'day' },
+                            title: { display: true, text: 'Date' }
+                        },
+                        y: {
+                            title: { display: true, text: 'Cluster ID' },
+                            grid: { display: false }
+                        }
+                    },
+                    plugins: {
+                        tooltip: {
+                            callbacks: {
+                                label: function (context) {
+                                    const pt = context.raw;
+                                    return pt.sentence.substring(0, 50) + '...';
+                                }
+                            }
+                        }
+                    },
+                    onClick: (e, elements) => {
+                        if (elements.length > 0) {
+                            const datasetIndex = elements[0].datasetIndex;
+                            const clusterData = topClusters[datasetIndex];
+                            selectCluster(clusterData);
+                        }
+                    }
+                }
+            });
+        }
+
+        function selectCluster(cluster, domElement = null) {
+            // Highlight sidebar
+            if (domElement) {
+                document.querySelectorAll('.cluster-item').forEach(el => el.classList.remove('active'));
+                domElement.classList.add('active');
+            }
+
+            // Show details
+            document.getElementById('details-view').style.display = 'block';
+            document.getElementById('detail-title').innerText = `Cluster ${cluster.cluster_id}`;
+            document.getElementById('detail-stats').innerText = `${cluster.start_date} to ${cluster.end_date} • ${cluster.size} total claims`;
+
+            // Key Sentences
+            const sentenceList = document.getElementById('detail-sentences');
+            sentenceList.innerHTML = cluster.representative_sentences.map(s => `<li>${s}</li>`).join('');
+
+            // Timeline Table
+            const tbody = document.getElementById('detail-timeline');
+            tbody.innerHTML = cluster.timeline.map(e => `
+            <tr>
+                <td>${e.date}</td>
+                <td><a href="https://reddit.com/comments/${e.post_id}" target="_blank">${e.post_id}</a></td>
+                <td>${e.sentence}</td>
+            </tr>
+        `).join('');
+
+            // Scroll to details
+            document.getElementById('details-view').scrollIntoView({ behavior: 'smooth' });
+        }
+
+        loadData();
+    </script>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+</body>
+
+</html>
